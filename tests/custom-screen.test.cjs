@@ -16,10 +16,11 @@ const { code } = transformSync(parseComponent(source).script.content, {
 
 function createRadio(t) {
     const messages = [];
+    const clientMessages = [];
     const componentModule = { exports: {} };
     // Load the real component script, replacing only its visual dependencies
     // and the browser's iframe boundary. Vue runs its computed values/watchers.
-    new Function('require', 'module', 'exports', code)(
+    new Function('require', 'module', 'exports', 'window', 'localStorage', 'setInterval', 'fetch', code)(
         (name) => name === './components/StandaloneFrame.vue' ? {
             getFrameEl: () => ({
                 contentWindow: {
@@ -29,6 +30,10 @@ function createRadio(t) {
         } : {},
         componentModule,
         componentModule.exports,
+        { addEventListener() {} },
+        { clear() {} },
+        () => 1,
+        () => { throw new Error('Unexpected fetch from radio UI'); },
     );
     const App = componentModule.exports.default;
     const app = new Vue({
@@ -37,7 +42,7 @@ function createRadio(t) {
         watch: App.watch,
         methods: {
             ...App.methods,
-            postClient() {},
+            postClient(message) { clientMessages.push(message); },
             publishStreamDeckSnapshot() {},
         },
         beforeCreate() {
@@ -53,6 +58,8 @@ function createRadio(t) {
     return {
         app,
         messages,
+        clientMessages,
+        mount: () => App.mounted.call(app),
         lastScreen: () => messages.filter((message) => message.type === 'screen_style').at(-1),
     };
 }
@@ -64,6 +71,45 @@ const screen = (brandText) => ({
 const skin = (screenConfig, extraFrames = []) => ({
     id: 'frame:7',
     frames: [{ type: 'portable', screen: screenConfig, controls: [] }, ...extraFrames],
+});
+
+test('startup and reset show a usable radio without a local skins folder', (t) => {
+    const { app, mount, clientMessages } = createRadio(t);
+    app.startStreamDeckHealthPolling = () => {};
+    app.refreshScreen = () => {};
+    mount();
+    app.onClientEvent({ type: 'setCurrentSkin', skin: 'default', skins: {}, skinDefinitions: {} });
+    app.onClientEvent({ type: 'reset', skin: 'default' });
+    assert.equal(app.activeRadioFrame.type, 'portable');
+    assert.match(app.activeRadioFrame.body.image, /^https:\/\//);
+    assert.ok(app.activeFrames[0].controls.some(c => c.action === 'power'));
+    assert.deepEqual(app.selectSkinOptions(), []);
+    assert.deepEqual(clientMessages, [{ type: 'ready' }]);
+});
+
+test('only permitted, available frames can replace the temporary radio', (t) => {
+    const { app, clientMessages } = createRadio(t);
+    const update = (skins, definitions, selected) => app.onClientEvent({
+        type: 'setCurrentSkin', skins, skinDefinitions: definitions, skin: selected,
+    });
+    const frames = {
+        'frame:7': { ...skin(screen('FIRE')), name: 'Fire' },
+        'frame:8': { ...skin(screen('POLICE')), name: 'Police' },
+    };
+    update(['frame:9', 'frame:7'], frames, 'default');
+    assert.equal(app.curSkin.id, 'frame:7');
+    assert.deepEqual(app.selectSkinOptions(), [{ id: 'frame:7', name: 'Fire' }]);
+    app.onRadioFrameEvent({ type: 'set_skin', skinId: 'frame:8' });
+    assert.equal(app.curSkin.id, 'frame:7');
+    update([], frames, 'frame:7');
+    assert.deepEqual(app.selectSkinOptions(), []);
+    assert.equal(app.activeRadioFrame.screen.style, 'modern');
+    update(['frame:7', 'frame:8'], frames, 'frame:8');
+    assert.equal(app.activeRadioScreenCustom.brandText, 'POLICE');
+    assert.deepEqual(clientMessages, []);
+    app.onRadioFrameEvent({ type: 'set_skin', skinId: 'frame:7' });
+    assert.equal(app.activeRadioScreenCustom.brandText, 'FIRE');
+    assert.deepEqual(clientMessages, [{ type: 'currentSkinUpdated', skin: 'frame:7' }]);
 });
 
 test('selecting a custom frame sends its style and saved design to the radio', async (t) => {

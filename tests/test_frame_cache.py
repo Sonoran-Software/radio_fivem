@@ -19,7 +19,6 @@ class FrameCacheTests(unittest.TestCase):
             response = { frames = {{ id = 1, body = {}, screen = {} }} }
             sent = {}
             exports = { sonoranradio = {
-                GetAvailableFrames = function() return {'default'} end,
                 GetLegacySkinConfigs = function() return {exists = false} end
             } }
             GetCurrentResourceName = function() return 'sonoranradio' end
@@ -56,8 +55,8 @@ class FrameCacheTests(unittest.TestCase):
 
     def test_cache_reads_never_fetch_even_when_refresh_is_due(self):
         self.lua.execute('''
-            assert(#checkFramePermissions(42) == 1)
-            assert(#getAllAvailableFrames() == 1)
+            assert(#checkFramePermissions(42) == 0)
+            assert(#getAllAvailableFrames() == 0)
             assert(next(getBackendFrameDefinitions()) == nil)
             assert(next(getBackendFrameAliases()) == nil)
             assert(not isKnownFrame('frame:1'))
@@ -69,8 +68,8 @@ class FrameCacheTests(unittest.TestCase):
             ok, delay = coroutine.resume(refreshThread)
             assert(ok and delay == 30000 and requests == 1)
             now = now + 1000
-            assert(#checkFramePermissions(42) == 2)
-            assert(#getAllAvailableFrames() == 2)
+            assert(#checkFramePermissions(42) == 1)
+            assert(#getAllAvailableFrames() == 1)
             assert(getBackendFrameDefinitions()['frame:1'])
             assert(isKnownFrame('frame:1'))
             assert(requests == 1)
@@ -136,23 +135,17 @@ class FrameCacheTests(unittest.TestCase):
             Config.frames = {permissionMode = 'ace', departments = {
                 dispatch = {allowedFrames = {'frame:1'}, permissions = {ace = {'radio.dispatch'}}}
             }}
-            local getAvailableFrames = exports.sonoranradio.GetAvailableFrames
-            frameScans = 0
-            exports.sonoranradio.GetAvailableFrames = function(...)
-                frameScans = frameScans + 1
-                return getAvailableFrames(...)
-            end
             aceAllowed = { [42] = false, [43] = false }
             IsPlayerAceAllowed = function(player) return aceAllowed[player] end
             GetPlayers = function() return {'42', '43'} end
             assert(coroutine.resume(refreshThread))
             assert(coroutine.resume(refreshThread))
             assert(coroutine.resume(refreshThread))
-            assert(#sent == 2 and frameScans == 1)
+            assert(#sent == 2 and #sent[1].frames == 0)
 
             now = now + 30
             assert(refreshBackendFrames(false))
-            assert(#sent == 2 and frameScans == 2)
+            assert(#sent == 2)
 
             aceAllowed[42] = true
             now = now + 30
@@ -224,6 +217,52 @@ class FrameCacheTests(unittest.TestCase):
             assert(deliver('test-key') == 'ok')
             assert(#threads == 1)
             assert(requests == 2)
+        """)
+
+    def test_ready_replays_authorized_frames_without_overwriting_preference(self):
+        source = (ROOT / 'lua/cl_main.lua').read_text(encoding='utf-8')
+
+        def section(start, end):
+            offset = source.index(start)
+            return source[offset:source.index(end, offset)]
+
+        self.lua.execute("""
+            local authorized, frame = false, 'legacy'
+            local allowedFrames, backendFrameDefinitions, backendFrameAliases = {}, {}, {}
+            local events, messages = {}, {}
+            Radio = {Restored = true}
+            DebugPrint = function() end
+            RegisterNetEvent = function() end
+            AddEventHandler = function(name, handler) events[name] = handler end
+            RegisterNUICallback = function(_, handler) nui = handler end
+            SendNUIMessage = function(message) table.insert(messages, message) end
+            initNui = function() end
+            GetResourceKvpString = function() return 'legacy' end
+            SetResourceKvp = function(_, value) saved = value end
+        """ + section('local function isFrameAllowed', 'local function updateNuiFocus')
+            + section('local function sendRadioFrames', 'function setRadioVisible')
+            + section("RegisterNetEvent('SonoranRadio::AuthorizeRadio')", "RegisterCommand('radio',")
+            + section("RegisterNUICallback('data',", "RegisterNUICallback('create-emergency-call-token',")
+            + """
+            local ok = function(response) assert(response == 'OK') end
+            nui({type = 'ready'}, ok)
+            assert(#messages == 0)
+            local definitions = {['frame:7'] = {}, ['frame:8'] = {}}
+            local aliases = {legacy = 'frame:8'}
+            events['SonoranRadio::AuthorizeRadio']({'frame:7', 'frame:8'}, false, false, definitions, aliases)
+            messages = {}
+            nui({type = 'ready'}, ok)
+            assert(#messages == 1 and messages[1].skin == 'frame:8')
+            assert(messages[1].skinDefinitions == definitions and #messages[1].skins == 2)
+            local refresh = events['SonoranRadio::BackendFramesUpdated']
+            refresh({'frame:7'}, definitions, aliases)
+            assert(messages[2].skin == 'frame:7')
+            nui({type = 'currentSkinUpdated', skin = 'frame:8'}, ok)
+            assert(saved == nil)
+            refresh({'frame:7', 'frame:8'}, definitions, aliases)
+            assert(messages[3].skin == 'frame:8' and saved == nil)
+            nui({type = 'currentSkinUpdated', skin = 'frame:7'}, ok)
+            assert(saved == 'frame:7')
         """)
 
     def test_authorization_keeps_original_connection_id(self):

@@ -175,18 +175,6 @@
         }
     });
 
-    // Synchronously read only top‑level directories under skins/
-    function getAvailableFrames(skinsDir) {
-        if (!fs.existsSync(skinsDir)) {
-            return [];
-        }
-        return fs
-            .readdirSync(skinsDir, { withFileTypes: true })
-            .filter((dirent) => dirent.isDirectory())
-            .map((dirent) => dirent.name);
-    }
-    exports("GetAvailableFrames", getAvailableFrames);
-
     const imageTypes = {
         ".png": "image/png",
         ".jpg": "image/jpeg",

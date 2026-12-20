@@ -25,7 +25,6 @@ class FrameMigrationRetryTests(unittest.TestCase):
             backendResponse = { frames = {} }
             json = { decode = function(value) return value end, encode = function() return '{}' end }
             exports = { sonoranradio = {
-                GetAvailableFrames = function() return scan.exists and {'custom'} or {} end,
                 GetLegacySkinConfigs = function() return scan end,
                 ArchiveLegacySkins = function()
                     archiveCount = archiveCount + 1
@@ -89,6 +88,9 @@ class FrameMigrationRetryTests(unittest.TestCase):
         self.lua.execute("""
             assert(uploadCount == 1 and migrationCount == 1 and archiveCount == 0)
             assert(scan.exists)
+            -- The next poll succeeded, but the folder still awaits archive.
+            local frames = getAllAvailableFrames()
+            assert(#frames == 1 and frames[1] == 'frame:4')
             now = 1300
             local ok, delay = coroutine.resume(resourceThread)
             assert(ok and delay == 30000)
