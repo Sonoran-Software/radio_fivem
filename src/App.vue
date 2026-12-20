@@ -61,7 +61,7 @@
             :value="positions[frameKey(frame)] || defaultPositions[frame.type]"
             @input="$set(positions, frameKey(frame), $event)"
         >
-            <skin-body-img v-if="frame.body" :skin-id="curSkin.id" :body-skin="frame.body" />
+            <skin-body-img v-if="frame.body" :body-skin="frame.body" />
 
             <skin-body-component v-if="frame.screen" :bounds="frame.screen">
                 <primary-screen :on="radioPower">
@@ -113,6 +113,25 @@ import StandaloneFrame, {
     removePersistentFrame as removeRadioFrame
 } from './components/StandaloneFrame.vue'
 import defaultScannerFrame from './assets/scannerFrame'
+
+// The standard portable layout remains usable while GET-FRAMES is pending or
+// no community frame is allowed. Never offer or persist it as a user selection.
+const fallbackSkin = Object.freeze({
+    id: 'fallback',
+    frames: [{
+        type: 'portable',
+        body: { image: 'https://s3.sonoranradio.com/system/skins/radio-portable.webp', width: 17 },
+        screen: { style: 'modern', bottom: 5.875, height: 18.125, left: 3.2185, right: 3.2, zIndex: 5 },
+        controls: [
+            { action: 'power', bottom: 29.6, right: 0.8, width: 2.7, height: 2.7 },
+            { action: 'next', bottom: 30, right: 7.25, width: 1.25, height: 4.25 },
+            { action: 'prev', bottom: 30, left: 7.125, width: 1.25, height: 4.25 },
+            { action: 'panic', bottom: 29.75, left: 4, width: 2, height: 1.25 },
+            { action: 'hide', bottom: 25, left: 16.375, width: 1.25, height: 2.25 },
+            { action: 'home', bottom: 3.25, left: 6.75, right: 6.75, height: 1.5 },
+        ],
+    }],
+});
 
 export default {
     components: {
@@ -199,11 +218,8 @@ export default {
                 allowedProfileIds: [],
             },
 
-            // promises of queried skin data (so we don't query twice)
-            // Record<string, Promise<SkinData> | SkinData>
-            skinCache: {},
-            selectSkinIds: [], // list of skin ids that can be selected
-            curSkin: null,
+            availableSkins: [],
+            curSkin: fallbackSkin,
         }
     },
     created() {
@@ -216,7 +232,6 @@ export default {
     },
     mounted() {
         setInterval(() => this.loop20(), 20000);
-        this.selectSkin('default', true);
         this.startStreamDeckHealthPolling();
 
         window.addEventListener('message', (event) => {
@@ -320,7 +335,7 @@ export default {
             };
             return frames.map((frame) => ({
                 ...frame,
-                controls: frame.controls.map((ctrl) => ({
+                controls: (Array.isArray(frame.controls) ? frame.controls : []).map((ctrl) => ({
                     ...ctrl,
                     events: {
                         click: (e) => e.button === 0 && ACTIONS[ctrl.action](e), // lmb
@@ -328,13 +343,6 @@ export default {
                     }
                 })),
             }));
-        },
-        skinNames() {
-            const skinNames = {};
-            for (const key in this.skinCache)
-                if ('name' in this.skinCache[key])
-                    skinNames[key] = this.skinCache[key].name;
-            return skinNames;
         },
         chatterEnabled() {
             return this.chatterFeatureEnabled && this.subscription >= 2 && !!this.standaloneServerId && !this.radioPower;
@@ -369,9 +377,6 @@ export default {
             this.postClient({
                 type: 'setUiPositions', data: this.positions
             });
-        },
-        skinNames() {
-            this.updateAvailableSkins();
         },
         activeRadioScreenStyle() {
             this.updateRadioScreenStyle();
@@ -626,7 +631,7 @@ export default {
                     localStorage.clear();
                     this.positions = {};
                     this.escapeMode = 'keep';
-                    this.selectSkin(event.skin || 'default');
+                    this.applySkin(event.skin);
                 case 'refresh':
                     this.refreshScreen();
                     break;
@@ -731,21 +736,18 @@ export default {
                     break;
                 case 'setSkins':
                 case 'setCurrentSkin': {
-                    const changedDefinitions = event.skinDefinitions
-                        ? this.installSkinDefinitions(event.skinDefinitions)
-                        : new Set();
-                    const skinsChanged = Array.isArray(event.skins) && (
-                        event.skins.length !== this.selectSkinIds.length ||
-                        event.skins.some((skinId, i) => skinId !== this.selectSkinIds[i])
-                    );
-                    if (skinsChanged) {
-                        this.selectSkinIds = event.skins;
+                    // FiveM may encode an empty Lua table as {} instead of [].
+                    const ids = Array.isArray(event.skins) ? event.skins : [];
+                    const skins = [];
+                    for (const id of ids) {
+                        const skin = event.skinDefinitions?.[id];
+                        if (!Array.isArray(skin?.frames) || !skin.frames.some(f => f?.type === 'portable')) continue;
+                        skins.push({ ...skin, id });
                     }
-                    if (skinsChanged || changedDefinitions.size > 0) {
-                        this.updateAvailableSkins();
+                    if (JSON.stringify(this.availableSkins) !== JSON.stringify(skins)) {
+                        this.availableSkins = skins;
                     }
-                    if (event.skin && (this.curSkin?.id !== event.skin || changedDefinitions.has(event.skin)))
-                        this.selectSkin(event.skin);
+                    this.applySkin(event.skin ?? this.curSkin.id);
                     break;
                 }
                 case 'chatterCameraUpdate':
@@ -907,9 +909,13 @@ export default {
                 case 'peer_talk_status':
                     this.$store.commit('setPeerTalkStatus', event.peer);
                     break;
-                case 'set_skin':
-                    this.selectSkin(event.skinId || 'default');
+                case 'set_skin': {
+                    const skin = this.availableSkins.find(item => item.id === event.skinId);
+                    if (!skin) break;
+                    this.applySkin(skin.id);
+                    this.postClient({ type: 'currentSkinUpdated', skin: skin.id });
                     break;
+                }
                 case 'set_escape_mode':
                     this.setEscapeMode(event.mode);
                     break;
@@ -1041,65 +1047,12 @@ export default {
             }
         },
 
-        async querySkinNoCache(skinId) {
-            const url = new URL(`https://cfx-nui-${GetParentResourceName()}/skins/${skinId}/skin.json`);
-            const res = await fetch(url);
-            const skinData = await res.json()
-
-            skinData.id = skinId;
-            return skinData;
-        },
-        installSkinDefinitions(definitions) {
-            const changed = new Set();
-            if (!definitions || typeof definitions !== 'object' || Array.isArray(definitions)) return changed;
-            for (const [skinId, skin] of Object.entries(definitions)) {
-                if (!skin || typeof skin !== 'object' || !Array.isArray(skin.frames)) continue;
-                const nextSkin = { ...skin, id: skinId };
-                const cached = this.skinCache[skinId];
-                if (cached && !(cached instanceof Promise) && JSON.stringify(cached) === JSON.stringify(nextSkin))
-                    continue;
-                this.$set(this.skinCache, skinId, nextSkin);
-                changed.add(skinId);
-            }
-            return changed;
-        },
-        querySkin(skinId) {
-            if (this.skinCache[skinId] instanceof Promise) return this.skinCache[skinId];
-            else if (this.skinCache[skinId]) return Promise.resolve(this.skinCache[skinId]);
-
-            const promise = this.querySkinNoCache(skinId);
-            this.$set(this.skinCache, skinId, promise);
-            promise.then(res => this.$set(this.skinCache, skinId, res));
-            return promise;
-        },
-        extractSkin(skinId) {
-            // this will take a skin from the cache if the promise is resolved, otherwise it will return undefined
-            // in the event no cache entry exists, it will start a query
-            const skin = this.skinCache[skinId];
-            if (skin instanceof Promise) return undefined; // still loading
-            else if (skin !== undefined) return skin; // fully queried
-
-            this.querySkin(skinId);
-            return undefined;
-        },
-        selectSkin(skinId, temporary) {
-            this.querySkin(skinId).then(skin => this.curSkin = skin);
-            if (!temporary) this.postClient({ type: 'currentSkinUpdated', skin: skinId });
+        applySkin(id) {
+            this.curSkin = this.availableSkins.find(skin => skin.id === id) || this.availableSkins[0] || fallbackSkin;
+            this.updateAvailableSkins();
         },
         selectSkinOptions() {
-            // NOTE: this cannot be a computed property because of this.extractSkin
-            const skinOptions = [];
-            for (const skinId of this.selectSkinIds) {
-                const skin = this.extractSkin(skinId);
-                if (skin === null) continue; // skin queried but invalid
-                const name = skin?.name || "Loading...";
-
-                skinOptions.push({
-                    id: skinId,
-                    name,
-                });
-            }
-            return skinOptions;
+            return this.availableSkins.map(({ id, name }) => ({ id, name }));
         },
         frameKey(frame) {
             return [this.curSkin.id, frame.type, ...(frame.vehicleClasses ?? [])].join('-');
@@ -1167,7 +1120,8 @@ export default {
             this.postRadioFrame({ type: 'notch_vol_down' });
         },
         updateAvailableSkins() {
-            this.postRadioFrame({ type: 'skin_options', options: this.selectSkinOptions(), current: this.curSkin?.id })
+            const current = this.curSkin === fallbackSkin ? null : this.curSkin.id;
+            this.postRadioFrame({ type: 'skin_options', options: this.selectSkinOptions(), current });
         },
         refreshScreen() {
             this.radioSettingsOpen = false;

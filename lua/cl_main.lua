@@ -627,14 +627,23 @@ function initClient()
 		SendNUIMessage(payload)
 	end
 
-	function setRadioVisible(visible, frame)
-		if frame then
-			SendNUIMessage({
-				type = 'setCurrentSkin',
-				skin = frame,
-				skins = allowedFrames,
-				skinDefinitions = backendFrameDefinitions
-			})
+	local function sendRadioFrames()
+		SendNUIMessage({
+			type = 'setCurrentSkin',
+			skin = resolveRadioFrame(frame, allowedFrames),
+			skins = allowedFrames,
+			skinDefinitions = backendFrameDefinitions
+		})
+	end
+
+	function setRadioVisible(visible, itemFrame)
+		if itemFrame then
+			local selected = resolveFrameAlias(itemFrame)
+			if isFrameAllowed(selected, allowedFrames) then
+				frame = selected
+				SetResourceKvp('sonoranradio_skin', frame)
+			end
+			sendRadioFrames()
 		end
 		local uiPositions = json.decode(GetResourceKvpString('ui_pos_dic') or '{}')
 		setmetatable(uiPositions, {__jsontype = 'object'})
@@ -735,13 +744,7 @@ function initClient()
 		allowedFrames = type(frames) == 'table' and frames or {}
 		backendFrameDefinitions = type(frameDefinitions) == 'table' and frameDefinitions or {}
 		backendFrameAliases = type(frameAliases) == 'table' and frameAliases or {}
-		frame = resolveRadioFrame(frame, allowedFrames)
-		SendNUIMessage({
-			type = 'setCurrentSkin',
-			skin = frame,
-			skins = allowedFrames,
-			skinDefinitions = backendFrameDefinitions
-		})
+		sendRadioFrames()
 
 		if not Radio.Restored and LocalPlayer.state['sonoranradio_restore'] == true then
 			setRadioVisible(true)
@@ -764,13 +767,8 @@ function initClient()
 		backendFrameAliases = type(frameAliases) == 'table' and frameAliases or {}
 		-- Keep the stored choice through a temporary backend outage. If that
 		-- community frame returns on a later refresh, restore it automatically.
-		frame = resolveRadioFrame(GetResourceKvpString('sonoranradio_skin') or frame, allowedFrames)
-		SendNUIMessage({
-			type = 'setCurrentSkin',
-			skin = frame,
-			skins = allowedFrames,
-			skinDefinitions = backendFrameDefinitions
-		})
+		frame = GetResourceKvpString('sonoranradio_skin') or frame
+		sendRadioFrames()
 	end)
 
 	RegisterCommand('radio', function(_, args)
@@ -1456,6 +1454,8 @@ function initClient()
 	RegisterNUICallback('data', function(data, cb)
 		if data.type == 'ready' then
 			initNui()
+			-- Authorization can finish before the browser registers its listener.
+			if authorized then sendRadioFrames() end
 		end
 
 		if data.type == 'escape' then
@@ -1577,7 +1577,7 @@ function initClient()
 			handleRefreshScreen()
 		end
 
-		if data.type == 'currentSkinUpdated' then
+		if data.type == 'currentSkinUpdated' and isFrameAllowed(data.skin, allowedFrames) then
 			frame = data.skin
 			SetResourceKvp('sonoranradio_skin', frame)
 			print('setting current frame', frame)

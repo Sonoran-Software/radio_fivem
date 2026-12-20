@@ -220,11 +220,8 @@ function getBackendFrameAliases()
 end
 
 function getAllAvailableFrames()
-	local installedFrames = exports.sonoranradio:GetAvailableFrames(GetResourcePath('sonoranradio') .. '/skins')
-	local frames = {}
-	appendUnique(frames, installedFrames)
-	appendUnique(frames, backendFrameIds)
-	return frames
+	-- Local files are migration input only. Clients render managed definitions.
+	return backendFrameIds
 end
 
 function isKnownFrame(frameId)
