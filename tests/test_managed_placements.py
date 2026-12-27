@@ -181,6 +181,53 @@ class ManagedPlacementTests(unittest.TestCase):
         self.assertEqual(self.to_python(verified)["placements"]["speakers"]["entries"], [SPEAKER])
         self.assertEqual([item[0] for item in self.requests], ["GET", "POST", "GET", "GET"])
 
+    def test_migration_recovers_legacy_repeater_and_single_earpiece_textures(self):
+        # Older MoveProp saves lost the type on an existing cell repeater.
+        repeater = {
+            "Id": "cell-1", "AntennaStatus": "dead", "Range": 2000, "heading": 45,
+            "PropPosition": {"x": 10, "y": 20, "z": 30}, "Swankiness": 0, "Destruction": True,
+        }
+        local = {"componentId": 2, "drawableId": 1, "texture": 0}
+        exclusion = {"componentId": 2, "drawableId": 2, "texture": 3}
+        self.files["towers.json"] = json.dumps([repeater])
+        self.files["earpieces.json"] = json.dumps([local])
+        self.globals.Config.chatterExclusions = self.to_lua([exclusion])
+        self.lua.execute(SOURCE)
+        typed = dict(repeater, type="cellRepeater")
+        textures = [dict(local, texture=[0]), dict(exclusion, texture=[3])]
+        saved = document(towers=(1, [dict(typed, Powered=True, NotPhysical=False)]), earpieces=(1, textures))
+        self.responses = [(200, document()), (200, saved), (200, saved), (200, saved)]
+
+        self.assertIsNotNone(self.globals.VerifyRadioPlacementMigration(self.globals.scope))
+        self.assertEqual(self.requests[1][2]["placements"], {"towers": [typed], "earpieces": textures})
+        self.assertIsNotNone(self.globals.VerifyRadioPlacementMigration(self.globals.scope))
+        self.assertEqual([r[0] for r in self.requests], ["GET", "POST", "GET", "GET"])
+        self.assertEqual(json.loads(self.files["towers.json"]), [repeater])
+        self.assertEqual(json.loads(self.files["earpieces.json"]), [local])
+        self.assertEqual(self.globals.Config.chatterExclusions[1].texture, 3)
+
+    def test_migration_never_guesses_ambiguous_or_explicit_tower_types(self):
+        base = {"AntennaStatus": "alive", "PropPosition": {"x": 10, "y": 20, "z": 30}}
+        towers = [dict(base, DishStatus=["alive"]), dict(base, serverStatus=["dead"]),
+                  dict(base, type="unknown"), dict(base, AntennaStatus="unknown")]
+        self.files["towers.json"] = json.dumps(towers)
+        self.lua.execute(SOURCE)
+        self.responses = [(200, document()), (400, None)]
+        self.assertIsNone(self.globals.VerifyRadioPlacementMigration(self.globals.scope))
+        self.assertEqual(self.requests[1][2]["placements"]["towers"], towers)
+
+    def test_legacy_formats_are_not_accepted_as_verified_portal_data(self):
+        repeater = {
+            "Id": "cell-1", "AntennaStatus": "alive", "Range": 2000, "heading": 45,
+            "PropPosition": {"x": 10, "y": 20, "z": 30}, "Swankiness": 0,
+            "Destruction": True, "Powered": True, "NotPhysical": False,
+        }
+        earpiece = {"componentId": 2, "drawableId": 1, "texture": 0}
+        self.lua.execute(SOURCE)
+        for snapshot in (document(towers=(1, [repeater])), document(earpieces=(1, [earpiece]))):
+            self.responses = [(200, snapshot)]
+            self.assertIsNone(self.globals.VerifyRadioPlacementMigration(self.globals.scope))
+
     def test_cleanup_leaves_unconfigured_malformed_placement_files_for_retry(self):
         self.files["speakers.json"] = "{broken"
         self.lua.execute(SOURCE)

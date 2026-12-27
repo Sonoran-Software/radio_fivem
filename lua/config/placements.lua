@@ -199,7 +199,25 @@ local function readLocalImport(entry, defaults)
 		if not value then return nil, true end
 	end
 	local projected = project(entry.kind, value)
-	return projected, projected ~= nil
+	if not projected then return nil, false end
+
+	-- Repair only the import copy. Keep legacy files and Lua settings intact,
+	-- and still require a valid document when reading back from Radio.
+	if entry.kind == 'towers' then
+		for _, tower in ipairs(projected) do
+			-- Older MoveProp saves could omit the type on existing cell repeaters.
+			if tower.type == nil and status(tower.AntennaStatus) and
+				tower.DishStatus == nil and tower.serverStatus == nil then
+				tower.type = 'cellRepeater'
+			end
+		end
+	elseif entry.kind == 'earpieces' then
+		for _, item in ipairs(projected) do
+			-- Legacy chatter exclusions specified a single texture ID.
+			if type(item.texture) == 'number' then item.texture = { item.texture } end
+		end
+	end
+	return projected, true
 end
 
 local function importMissing(scope, document, verify)
